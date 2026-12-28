@@ -1169,9 +1169,10 @@ fn format_kimi_reset_text(
 }
 
 fn format_kimi_reset(reset_at: Option<DateTime<Local>>, reset_hint: Option<&String>) -> String {
-    format_kimi_reset_text(reset_at, reset_hint)
-        .map(|text| format!(" ({text})"))
-        .unwrap_or_default()
+    match format_kimi_reset_text(reset_at, reset_hint) {
+        Some(text) => format!(" ({text})"),
+        None => String::new(),
+    }
 }
 
 fn reset_at_timestamp(data: &Map<String, Value>) -> Option<DateTime<Local>> {
@@ -1517,10 +1518,7 @@ fn codex_token_available(args: &ChatgptLimitsArgs) -> bool {
         return true;
     }
 
-    if env::var("CHATGPT_ACCESS_TOKEN")
-        .ok()
-        .is_some_and(|token| !token.trim().is_empty())
-    {
+    if env::var("CHATGPT_ACCESS_TOKEN").is_ok_and(|token| !token.trim().is_empty()) {
         return true;
     }
 
@@ -2012,7 +2010,7 @@ fn build_codex_usage_json(
                 .map_or_else(|| "weekly".to_string(), get_limits_duration)
                 .to_lowercase();
             let component = codex_window_to_component(&key, secondary, captured_at);
-            limits.insert(key.clone(), component);
+            limits.insert(key, component);
         }
 
         if !limits.is_empty() {
@@ -2113,7 +2111,7 @@ fn compose_rate_limit_rows(
 
         if let Some(primary) = snapshot.primary.as_ref() {
             let primary_label =
-                format_limit_label(primary_label.clone().unwrap_or_else(|| "5h".to_string()));
+                format_limit_label(primary_label.unwrap_or_else(|| "5h".to_string()));
             let label = if combine_non_codex_single_limit {
                 format!("{limit_bucket_label} {primary_label} limit")
             } else {
@@ -2132,7 +2130,6 @@ fn compose_rate_limit_rows(
         if let Some(secondary) = snapshot.secondary.as_ref() {
             let secondary_label = format_limit_label(
                 secondary_label
-                    .clone()
                     .unwrap_or_else(|| "weekly".to_string()),
             );
             let label = if combine_non_codex_single_limit {
@@ -2364,7 +2361,10 @@ mod tests {
             additional_rate_limits: None,
             rate_limit_reset_credits: None,
         };
-        assert!(render_reset_credit_lines(Some(&details), &payload).is_empty());
+        assert_eq!(
+            render_reset_credit_lines(Some(&details), &payload),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
