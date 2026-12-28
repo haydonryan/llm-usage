@@ -2128,10 +2128,8 @@ fn compose_rate_limit_rows(
         }
 
         if let Some(secondary) = snapshot.secondary.as_ref() {
-            let secondary_label = format_limit_label(
-                secondary_label
-                    .unwrap_or_else(|| "weekly".to_string()),
-            );
+            let secondary_label =
+                format_limit_label(secondary_label.unwrap_or_else(|| "weekly".to_string()));
             let label = if combine_non_codex_single_limit {
                 format!("{limit_bucket_label} {secondary_label} limit")
             } else {
