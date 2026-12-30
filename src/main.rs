@@ -1,20 +1,3 @@
-#![allow(
-    clippy::branches_sharing_code,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::format_push_string,
-    clippy::items_after_statements,
-    clippy::manual_let_else,
-    clippy::needless_pass_by_value,
-    clippy::option_if_let_else,
-    clippy::or_fun_call,
-    clippy::similar_names,
-    clippy::too_many_lines,
-    clippy::useless_let_if_seq
-)]
-
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -43,6 +26,7 @@ const TOKEN_FILENAME: &str = "token.json";
 const DEVICE_ID_FILENAME: &str = "device_id";
 const CONFIG_DIR_NAME: &str = "llm-usage";
 const CONFIG_FILENAME: &str = "llm-usage.toml";
+const WEEK_PROGRESS_LABEL: &str = "Week progress";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -166,6 +150,18 @@ impl Default for ChatgptLimitsArgs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputMode {
+    Human,
+    Json,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RunOptions {
+    output: OutputMode,
+    debug: bool,
+}
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("error: {err}");
@@ -176,23 +172,31 @@ fn main() {
 fn run() -> Result<()> {
     let args = Args::parse();
     let command = args.command.unwrap_or(Command::All);
+    let options = RunOptions {
+        output: if args.json {
+            OutputMode::Json
+        } else {
+            OutputMode::Human
+        },
+        debug: args.debug,
+    };
 
     match command {
-        Command::All => run_all(args.kimi_token, args.json, args.debug),
+        Command::All => run_all(args.kimi_token, options),
         Command::Kimi { command } => {
-            let command = command.unwrap_or(KimiCommand::Usage(KimiUsageArgs::default()));
-            run_kimi_command(command, args.kimi_token, args.json)
+            let command = command.unwrap_or_else(|| KimiCommand::Usage(KimiUsageArgs::default()));
+            run_kimi_command(command, args.kimi_token, options.output)
         }
-        Command::Codex(cmd_args) => run_chatgpt_limits(cmd_args, true, args.json),
-        Command::ApiCosts(cmd_args) => run_api_costs(cmd_args, args.json),
+        Command::Codex(cmd_args) => run_chatgpt_limits(&cmd_args, options.output),
+        Command::ApiCosts(cmd_args) => run_api_costs(cmd_args, options.output),
     }
 }
 
 const KIMI_TOKEN_MISSING_MESSAGE: &str = "No token found. Run `llm-usage kimi login` first.";
 
-fn run_all(kimi_token: Option<String>, json: bool, debug: bool) -> Result<()> {
-    if json {
-        return run_all_json(kimi_token, debug);
+fn run_all(kimi_token: Option<String>, options: RunOptions) -> Result<()> {
+    if options.output == OutputMode::Json {
+        return run_all_json(kimi_token, options);
     }
     let mut failures = Vec::new();
 
@@ -202,9 +206,9 @@ fn run_all(kimi_token: Option<String>, json: bool, debug: bool) -> Result<()> {
             token: kimi_token,
         };
 
-        if let Err(err) = run_kimi_usage(kimi_args, true, false) {
+        if let Err(err) = run_kimi_usage(&kimi_args, OutputMode::Human) {
             if is_kimi_missing_token_error(&err) {
-                if debug {
+                if options.debug {
                     eprintln!("Kimi usage unavailable: {err}");
                 }
             } else {
@@ -218,7 +222,7 @@ fn run_all(kimi_token: Option<String>, json: bool, debug: bool) -> Result<()> {
 
     let codex_args = ChatgptLimitsArgs::default();
     if codex_token_available(&codex_args)
-        && let Err(err) = run_chatgpt_limits(codex_args, true, false)
+        && let Err(err) = run_chatgpt_limits(&codex_args, OutputMode::Human)
     {
         eprintln!("Codex usage error: {err}");
         failures.push("codex".to_string());
@@ -234,7 +238,7 @@ fn run_all(kimi_token: Option<String>, json: bool, debug: bool) -> Result<()> {
     }
 }
 
-fn run_all_json(kimi_token: Option<String>, debug: bool) -> Result<()> {
+fn run_all_json(kimi_token: Option<String>, options: RunOptions) -> Result<()> {
     let mut failures = Vec::new();
     let mut errors = Vec::new();
     let mut kimi = None;
@@ -255,7 +259,7 @@ fn run_all_json(kimi_token: Option<String>, debug: bool) -> Result<()> {
             }
             Err(err) => {
                 if is_kimi_missing_token_error(&err) {
-                    if debug {
+                    if options.debug {
                         errors.push(format!("kimi: {err}"));
                     }
                 } else {
@@ -317,8 +321,12 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
     Ok(())
 }
 
-fn run_kimi_command(command: KimiCommand, global_token: Option<String>, json: bool) -> Result<()> {
-    if json {
+fn run_kimi_command(
+    command: KimiCommand,
+    global_token: Option<String>,
+    output: OutputMode,
+) -> Result<()> {
+    if output == OutputMode::Json {
         match command {
             KimiCommand::Login | KimiCommand::Logout | KimiCommand::SetToken(_) => {
                 return Err(anyhow!("`--json` is only supported for usage commands."));
@@ -332,21 +340,21 @@ fn run_kimi_command(command: KimiCommand, global_token: Option<String>, json: bo
             if args.token.is_none() {
                 args.token = global_token;
             }
-            run_kimi_usage(args, true, json)
+            run_kimi_usage(&args, output)
         }
-        KimiCommand::SetToken(args) => kimi_set_token(args),
+        KimiCommand::SetToken(args) => kimi_set_token(&args),
         KimiCommand::Logout => kimi_logout(),
     }
 }
 
-fn run_kimi_usage(args: KimiUsageArgs, include_header: bool, json: bool) -> Result<()> {
-    if json && args.raw {
+fn run_kimi_usage(args: &KimiUsageArgs, output: OutputMode) -> Result<()> {
+    if output == OutputMode::Json && args.raw {
         return Err(anyhow!("`--json` cannot be combined with `--raw`."));
     }
-    if include_header && !args.raw && !json {
+    if !args.raw && output == OutputMode::Human {
         println!("Kimi usage");
     }
-    let payload = fetch_kimi_usage_payload(&args)?;
+    let payload = fetch_kimi_usage_payload(args)?;
 
     if args.raw {
         println!("{}", serde_json::to_string_pretty(&payload)?);
@@ -354,7 +362,7 @@ fn run_kimi_usage(args: KimiUsageArgs, include_header: bool, json: bool) -> Resu
     }
 
     let rows = collect_kimi_rows(&payload);
-    if json {
+    if output == OutputMode::Json {
         let output = KimiUsageJson {
             rows: kimi_rows_to_json(&rows),
         };
@@ -422,7 +430,7 @@ fn kimi_login() -> Result<()> {
     let mut started = now_unix();
     loop {
         if let Some(expires_in) = auth.expires_in
-            && now_unix() - started >= expires_in as i64
+            && now_unix() - started >= saturating_i64(expires_in)
         {
             println!("Device code expired, restarting login...");
             auth = request_device_authorization(&client, &headers)?;
@@ -456,7 +464,7 @@ fn kimi_login() -> Result<()> {
     }
 }
 
-fn kimi_set_token(args: KimiSetTokenArgs) -> Result<()> {
+fn kimi_set_token(args: &KimiSetTokenArgs) -> Result<()> {
     let trimmed = args.token.trim();
     if trimmed.is_empty() {
         return Err(anyhow!("Token cannot be empty."));
@@ -475,10 +483,9 @@ fn kimi_set_token(args: KimiSetTokenArgs) -> Result<()> {
 
 fn kimi_logout() -> Result<()> {
     let token_path = token_path()?;
-    let mut removed = false;
-    if token_path.exists() {
+    let mut removed = token_path.exists();
+    if removed {
         fs::remove_file(&token_path)?;
-        removed = true;
     }
     if clear_kimi_token_config()? {
         removed = true;
@@ -745,7 +752,7 @@ fn refresh_token(client: &Client, headers: &HeaderMap, token: &StoredToken) -> R
 fn parse_token_response(payload: &Value) -> Result<StoredToken> {
     let token: TokenResponse = serde_json::from_value(payload.clone())
         .map_err(|err| anyhow!("Missing token fields in response: {err}"))?;
-    let expires_at = now_unix() + token.expires_in as i64;
+    let expires_at = now_unix() + saturating_i64(token.expires_in);
     Ok(StoredToken {
         access_token: token.access_token,
         refresh_token: token.refresh_token,
@@ -776,29 +783,27 @@ fn data_dir() -> Result<PathBuf> {
     Ok(fallback)
 }
 
-fn config_dir(create: bool) -> Result<PathBuf> {
-    let base = if let Some(base) = BaseDirs::new() {
-        base.config_dir().to_path_buf()
-    } else if let Ok(home) = env::var("HOME") {
-        PathBuf::from(home).join(".config")
-    } else {
-        PathBuf::from(".").join(".config")
-    };
-    let dir = base.join(CONFIG_DIR_NAME);
-    if create {
-        fs::create_dir_all(&dir)?;
-    }
-    Ok(dir)
+fn config_dir() -> PathBuf {
+    let base = BaseDirs::new().map_or_else(
+        || {
+            env::var("HOME").map_or_else(
+                |_| PathBuf::from(".").join(".config"),
+                |home| PathBuf::from(home).join(".config"),
+            )
+        },
+        |base| base.config_dir().to_path_buf(),
+    );
+    base.join(CONFIG_DIR_NAME)
 }
 
 fn config_path() -> Result<PathBuf> {
-    let dir = config_dir(true)?;
+    let dir = config_dir();
+    fs::create_dir_all(&dir)?;
     Ok(dir.join(CONFIG_FILENAME))
 }
 
-fn config_path_no_create() -> Result<PathBuf> {
-    let dir = config_dir(false)?;
-    Ok(dir.join(CONFIG_FILENAME))
+fn config_path_no_create() -> PathBuf {
+    config_dir().join(CONFIG_FILENAME)
 }
 
 fn load_or_create_device_id() -> Result<String> {
@@ -812,7 +817,7 @@ fn load_or_create_device_id() -> Result<String> {
 }
 
 fn load_config() -> Option<LlmUsageConfig> {
-    let path = config_path_no_create().ok()?;
+    let path = config_path_no_create();
     let data = fs::read_to_string(path).ok()?;
     toml::from_str(&data).ok()
 }
@@ -836,32 +841,31 @@ fn save_kimi_token_config(token: &StoredToken) -> Result<()> {
 }
 
 fn clear_kimi_token_config() -> Result<bool> {
-    let path = config_path_no_create()?;
+    let path = config_path_no_create();
     if !path.exists() {
         return Ok(false);
     }
     let data = fs::read_to_string(&path)?;
-    if let Ok(mut config) = toml::from_str::<LlmUsageConfig>(&data) {
+    let mut config = if let Ok(config) = toml::from_str::<LlmUsageConfig>(&data) {
         if config.kimi.is_none() {
             return Ok(false);
         }
-        config.kimi = None;
-        if config.is_empty() {
-            fs::remove_file(&path)?;
-        } else {
-            save_config(&config)?;
-        }
-        Ok(true)
+        config
     } else {
         fs::remove_file(&path)?;
-        Ok(true)
+        return Ok(true);
+    };
+    config.kimi = None;
+    if config.is_empty() {
+        fs::remove_file(&path)?;
+    } else {
+        save_config(&config)?;
     }
+    Ok(true)
 }
 
 fn has_kimi_token_config() -> bool {
-    let Some(path) = config_path_no_create().ok() else {
-        return false;
-    };
+    let path = config_path_no_create();
     if !path.exists() {
         return false;
     }
@@ -945,10 +949,40 @@ fn ascii_sanitize(value: &str) -> String {
 }
 
 fn now_unix() -> i64 {
-    SystemTime::now()
+    let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_else(|_| Duration::from_secs(0))
-        .as_secs() as i64
+        .as_secs();
+    saturating_i64(seconds)
+}
+
+fn saturating_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "counts and durations are converted to f64 for percentage display"
+)]
+const fn i64_to_f64(value: i64) -> f64 {
+    value as f64
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "display values are rounded or bounded before conversion to i64"
+)]
+const fn f64_to_i64(value: f64) -> i64 {
+    value as i64
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "progress bar values are clamped ratios scaled to a small segment count"
+)]
+const fn f64_to_usize(value: f64) -> usize {
+    value as usize
 }
 
 fn build_verification_url(auth: &DeviceAuthorization) -> String {
@@ -1042,7 +1076,6 @@ fn print_kimi_usage_summary(rows: &[UsageRow]) {
         return;
     }
 
-    const WEEK_PROGRESS_LABEL: &str = "Week progress";
     let label_width = rows
         .iter()
         .map(|row| row.label.len())
@@ -1052,7 +1085,7 @@ fn print_kimi_usage_summary(rows: &[UsageRow]) {
 
     for row in rows {
         let percent = if row.limit > 0 {
-            (row.used as f64 / row.limit as f64) * 100.0
+            (i64_to_f64(row.used) / i64_to_f64(row.limit)) * 100.0
         } else {
             0.0
         };
@@ -1077,7 +1110,7 @@ fn kimi_rows_to_json(rows: &[UsageRow]) -> Vec<UsageRowJson> {
     rows.iter()
         .map(|row| {
             let percent = if row.limit > 0 {
-                (row.used as f64 / row.limit as f64) * 100.0
+                (i64_to_f64(row.used) / i64_to_f64(row.limit)) * 100.0
             } else {
                 0.0
             };
@@ -1169,10 +1202,8 @@ fn format_kimi_reset_text(
 }
 
 fn format_kimi_reset(reset_at: Option<DateTime<Local>>, reset_hint: Option<&String>) -> String {
-    match format_kimi_reset_text(reset_at, reset_hint) {
-        Some(text) => format!(" ({text})"),
-        None => String::new(),
-    }
+    format_kimi_reset_text(reset_at, reset_hint)
+        .map_or_else(String::new, |text| format!(" ({text})"))
 }
 
 fn reset_at_timestamp(data: &Map<String, Value>) -> Option<DateTime<Local>> {
@@ -1216,7 +1247,7 @@ const fn parse_epoch(value: i64) -> Option<DateTime<Utc>> {
 
 fn to_i64(value: Option<&Value>) -> Option<i64> {
     value.and_then(|v| match v {
-        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(f64_to_i64)),
         Value::String(s) => s.parse::<i64>().ok(),
         _ => None,
     })
@@ -1231,14 +1262,14 @@ fn week_progress_percent(now: DateTime<Local>, reset_at: Option<DateTime<Local>>
     if let Some(reset_at) = reset_at {
         let start = reset_at - week;
         let elapsed = now.signed_duration_since(start);
-        return (elapsed.num_seconds() as f64 / week.num_seconds() as f64).clamp(0.0, 1.0);
+        return (i64_to_f64(elapsed.num_seconds()) / i64_to_f64(week.num_seconds()))
+            .clamp(0.0, 1.0);
     }
 
     let days_from_monday = i64::from(now.weekday().num_days_from_monday());
     let start_naive = now.date_naive() - chrono::Duration::days(days_from_monday);
-    let start_naive = match start_naive.and_hms_opt(0, 0, 0) {
-        Some(value) => value,
-        None => return 0.0,
+    let Some(start_naive) = start_naive.and_hms_opt(0, 0, 0) else {
+        return 0.0;
     };
     let start = Local
         .from_local_datetime(&start_naive)
@@ -1246,25 +1277,26 @@ fn week_progress_percent(now: DateTime<Local>, reset_at: Option<DateTime<Local>>
         .or_else(|| Local.from_local_datetime(&start_naive).earliest())
         .unwrap_or(now);
     let elapsed = now.signed_duration_since(start);
-    (elapsed.num_seconds() as f64 / week.num_seconds() as f64).clamp(0.0, 1.0)
+    (i64_to_f64(elapsed.num_seconds()) / i64_to_f64(week.num_seconds())).clamp(0.0, 1.0)
 }
 
 fn render_week_progress_bar(percent_elapsed: f64) -> String {
-    const SEGMENTS: usize = 20;
+    const SEGMENTS: u8 = 20;
+    let segments = usize::from(SEGMENTS);
     let ratio = (percent_elapsed / 100.0).clamp(0.0, 1.0);
-    let mut filled = (ratio * SEGMENTS as f64).ceil() as usize;
+    let mut filled = f64_to_usize((ratio * f64::from(SEGMENTS)).ceil());
     if percent_elapsed <= 0.0 {
         filled = 0;
     } else if filled == 0 {
         filled = 1;
     }
-    let filled = filled.min(SEGMENTS);
-    let empty = SEGMENTS.saturating_sub(filled);
+    let filled = filled.min(segments);
+    let empty = segments.saturating_sub(filled);
     format!("[{}{}]", "-".repeat(filled), " ".repeat(empty))
 }
 
-fn run_api_costs(args: ApiCostsArgs, json: bool) -> Result<()> {
-    if json && args.raw {
+fn run_api_costs(args: ApiCostsArgs, output: OutputMode) -> Result<()> {
+    if output == OutputMode::Json && args.raw {
         return Err(anyhow!("`--json` cannot be combined with `--raw`."));
     }
     let api_key = args
@@ -1275,7 +1307,7 @@ fn run_api_costs(args: ApiCostsArgs, json: bool) -> Result<()> {
     let project = args.project.or_else(|| env::var("OPENAI_PROJECT").ok());
 
     let now = Utc::now();
-    let (month_start, next_month_start) = month_bounds_utc(now);
+    let (month_start, next_month_start) = month_bounds_utc(now)?;
 
     let start = match args.start {
         Some(value) => parse_datetime(&value)?,
@@ -1289,8 +1321,8 @@ fn run_api_costs(args: ApiCostsArgs, json: bool) -> Result<()> {
     if end < start {
         return Err(anyhow!(
             "end time {} is before start time {}",
-            format_time(end),
-            format_time(start)
+            format_time(&end),
+            format_time(&start)
         ));
     }
 
@@ -1335,25 +1367,36 @@ fn run_api_costs(args: ApiCostsArgs, json: bool) -> Result<()> {
 
     let summary = summarize_costs(&value);
 
-    if json {
-        let output = ApiCostsJson {
-            start: format_time(start),
-            end: format_time(end),
+    if output == OutputMode::Json {
+        let json_output = ApiCostsJson {
+            start: format_time(&start),
+            end: format_time(&end),
             total_cost: summary.total_cost,
             currency: summary.currency.clone(),
             line_items: summary.line_items,
-            reset_time_utc: format_time(next_month_start),
-            reset_time_local: format_time(next_month_start.with_timezone(&Local)),
+            reset_time_utc: format_time(&next_month_start),
+            reset_time_local: format_time(&next_month_start.with_timezone(&Local)),
         };
-        print_json(&output)?;
+        print_json(&json_output)?;
         return Ok(());
     }
 
+    print_api_costs_summary(&summary, start, end, next_month_start);
+
+    Ok(())
+}
+
+fn print_api_costs_summary(
+    summary: &CostSummary,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    next_month_start: DateTime<Utc>,
+) {
     println!("OpenAI plan usage (billing)");
     println!(
         "Query window (UTC): {} to {}",
-        format_time(start),
-        format_time(end)
+        format_time(&start),
+        format_time(&end)
     );
     match summary.total_cost {
         Some(total) => {
@@ -1374,24 +1417,22 @@ fn run_api_costs(args: ApiCostsArgs, json: bool) -> Result<()> {
         }
     }
 
-    println!("Reset time (UTC): {}", format_time(next_month_start));
+    println!("Reset time (UTC): {}", format_time(&next_month_start));
     println!(
         "Reset time (local): {}",
-        format_time(next_month_start.with_timezone(&Local))
+        format_time(&next_month_start.with_timezone(&Local))
     );
     println!("Note: reset time assumes calendar-month billing in UTC.");
-
-    Ok(())
 }
 
-fn run_chatgpt_limits(args: ChatgptLimitsArgs, include_header: bool, json: bool) -> Result<()> {
-    if json && args.raw {
+fn run_chatgpt_limits(args: &ChatgptLimitsArgs, output: OutputMode) -> Result<()> {
+    if output == OutputMode::Json && args.raw {
         return Err(anyhow!("`--json` cannot be combined with `--raw`."));
     }
-    if include_header && !args.raw && !json {
+    if !args.raw && output == OutputMode::Human {
         println!("Codex usage limits");
     }
-    let body = fetch_chatgpt_limits_body(&args)?;
+    let body = fetch_chatgpt_limits_body(args)?;
 
     if args.raw {
         println!("{body}");
@@ -1399,11 +1440,11 @@ fn run_chatgpt_limits(args: ChatgptLimitsArgs, include_header: bool, json: bool)
     }
     let captured_at = Local::now();
     let payload = parse_chatgpt_limits_payload(&body)?;
-    let resets = fetch_codex_reset_credits(&args);
+    let resets = fetch_codex_reset_credits(args);
     let snapshots = snapshots_from_payload(&payload, captured_at);
-    if json {
-        let output = build_codex_usage_json(&payload, resets.as_ref(), captured_at);
-        print_json(&output)?;
+    if output == OutputMode::Json {
+        let json_output = build_codex_usage_json(&payload, resets.as_ref(), captured_at);
+        print_json(&json_output)?;
         return Ok(());
     }
     if snapshots.is_empty() {
@@ -1657,16 +1698,19 @@ fn parse_datetime(input: &str) -> Result<DateTime<Utc>> {
 
     let date = NaiveDate::parse_from_str(input, "%Y-%m-%d")
         .with_context(|| format!("invalid date or time: {input}"))?;
-    Ok(Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0).unwrap()))
+    let Some(midnight) = date.and_hms_opt(0, 0, 0) else {
+        return Err(anyhow!("invalid date or time: {input}"));
+    };
+    Ok(Utc.from_utc_datetime(&midnight))
 }
 
-fn month_bounds_utc(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+fn month_bounds_utc(now: DateTime<Utc>) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
     let year = now.year();
     let month = now.month();
     let start = Utc
         .with_ymd_and_hms(year, month, 1, 0, 0, 0)
         .single()
-        .expect("valid month start");
+        .context("invalid month start")?;
     let (next_year, next_month) = if month == 12 {
         (year + 1, 1)
     } else {
@@ -1675,11 +1719,11 @@ fn month_bounds_utc(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     let next_start = Utc
         .with_ymd_and_hms(next_year, next_month, 1, 0, 0, 0)
         .single()
-        .expect("valid month start");
-    (start, next_start)
+        .context("invalid month start")?;
+    Ok((start, next_start))
 }
 
-fn format_time<Tz: TimeZone>(dt: DateTime<Tz>) -> String {
+fn format_time<Tz: TimeZone>(dt: &DateTime<Tz>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -1874,7 +1918,7 @@ fn window_display(
         .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
         .map(|dt| dt.with_timezone(&Local))
         .map(|dt| format_reset_timestamp(dt, captured_at));
-    let reset_at = window
+    let reset_time = window
         .reset_at
         .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
         .map(|dt| dt.with_timezone(&Local));
@@ -1889,7 +1933,7 @@ fn window_display(
     RateLimitWindowDisplay {
         used_percent: window.used_percent,
         resets_at,
-        reset_at,
+        reset_at: reset_time,
         window_minutes,
     }
 }
@@ -1899,16 +1943,16 @@ fn render_reset_credit_lines(
     payload: &RateLimitStatusPayload,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    let (count, credits): (i64, Option<&Vec<RateLimitResetCreditDetails>>) =
-        if let Some(details) = resets {
-            (details.available_count, Some(&details.credits))
-        } else {
+    let (count, credits): (i64, Option<&Vec<RateLimitResetCreditDetails>>) = resets.map_or_else(
+        || {
             let count = payload
                 .rate_limit_reset_credits
                 .as_ref()
                 .map_or(0, |summary| summary.available_count);
             (count, None)
-        };
+        },
+        |details| (details.available_count, Some(&details.credits)),
+    );
     if count <= 0 && credits.is_none_or(Vec::is_empty) {
         return lines;
     }
@@ -1931,7 +1975,6 @@ fn render_rate_limit_lines(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     let rows = compose_rate_limit_rows(snapshots, captured_at);
-    const WEEK_PROGRESS_LABEL: &str = "Week progress";
     let label_width = rows
         .iter()
         .map(|row| row.label.len())
@@ -1952,10 +1995,10 @@ fn render_rate_limit_lines(
                 let bar = render_status_limit_progress_bar(percent_used);
                 let summary = format_status_limit_summary(percent_used);
                 let label = format!("{:width$}", row.label, width = label_width);
-                let mut line = format!("{label}: {bar} {summary}");
-                if let Some(resets_at) = resets_at {
-                    line.push_str(&format!(" (resets {resets_at})"));
-                }
+                let line = resets_at.map_or_else(
+                    || format!("{label}: {bar} {summary}"),
+                    |resets_at| format!("{label}: {bar} {summary} (resets {resets_at})"),
+                );
                 lines.push(line);
                 if is_weekly_label(&row.label) {
                     let progress = week_progress_percent(captured_at, reset_at);
@@ -2110,8 +2153,7 @@ fn compose_rate_limit_rows(
         }
 
         if let Some(primary) = snapshot.primary.as_ref() {
-            let primary_label =
-                format_limit_label(primary_label.unwrap_or_else(|| "5h".to_string()));
+            let primary_label = format_limit_label(primary_label.as_deref().unwrap_or("5h"));
             let label = if combine_non_codex_single_limit {
                 format!("{limit_bucket_label} {primary_label} limit")
             } else {
@@ -2129,7 +2171,7 @@ fn compose_rate_limit_rows(
 
         if let Some(secondary) = snapshot.secondary.as_ref() {
             let secondary_label =
-                format_limit_label(secondary_label.unwrap_or_else(|| "weekly".to_string()));
+                format_limit_label(secondary_label.as_deref().unwrap_or("weekly"));
             let label = if combine_non_codex_single_limit {
                 format!("{limit_bucket_label} {secondary_label} limit")
             } else {
@@ -2195,7 +2237,7 @@ fn format_credit_balance(raw: &str) -> Option<String> {
     if let Ok(value) = trimmed.parse::<f64>()
         && value > 0.0
     {
-        let rounded = value.round() as i64;
+        let rounded = f64_to_i64(value.round());
         return Some(rounded.to_string());
     }
 
@@ -2203,11 +2245,12 @@ fn format_credit_balance(raw: &str) -> Option<String> {
 }
 
 fn render_status_limit_progress_bar(percent_used: f64) -> String {
-    const SEGMENTS: usize = 20;
+    const SEGMENTS: u8 = 20;
+    let segments = usize::from(SEGMENTS);
     let ratio = (percent_used / 100.0).clamp(0.0, 1.0);
-    let filled = (ratio * SEGMENTS as f64).round() as usize;
-    let filled = filled.min(SEGMENTS);
-    let empty = SEGMENTS.saturating_sub(filled);
+    let filled = f64_to_usize((ratio * f64::from(SEGMENTS)).round());
+    let filled = filled.min(segments);
+    let empty = segments.saturating_sub(filled);
     format!("[{}{}]", "█".repeat(filled), "░".repeat(empty))
 }
 
@@ -2216,7 +2259,7 @@ fn format_status_limit_summary(percent_used: f64) -> String {
 }
 
 const fn rounded_percent_value(percent: f64) -> i64 {
-    percent.round().clamp(0.0, 100.0) as i64
+    f64_to_i64(percent.round().clamp(0.0, 100.0))
 }
 
 fn format_used_percent(percent_used: f64) -> String {
@@ -2245,8 +2288,8 @@ fn format_reset_expiry(expires_at: &str) -> String {
     )
 }
 
-fn format_limit_label(label: String) -> String {
-    match label.as_str() {
+fn format_limit_label(label: &str) -> String {
+    match label {
         "weekly" => "Weekly".to_string(),
         "monthly" => "Monthly".to_string(),
         "annual" => "Annual".to_string(),
@@ -2284,12 +2327,13 @@ fn is_stale(snapshots: &[RateLimitSnapshotDisplay], now: DateTime<Local>) -> boo
 }
 
 fn load_codex_auth(path: Option<&str>) -> Result<Option<CodexAuthFile>> {
-    let path = if let Some(path) = path {
-        path.to_string()
-    } else {
-        let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        format!("{home}/.codex/auth.json")
-    };
+    let path = path.map_or_else(
+        || {
+            let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            format!("{home}/.codex/auth.json")
+        },
+        std::string::ToString::to_string,
+    );
     let path = std::path::Path::new(&path);
     if !path.exists() {
         return Ok(None);

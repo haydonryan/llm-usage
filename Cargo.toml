@@ -3,6 +3,10 @@ name = "llm-usage"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+description = "Fetch usage stats for Kimi, Codex, and OpenAI API billing"
+repository = "https://github.com/haydonryan/llm-usage"
+keywords = ["cli", "usage", "openai", "kimi", "codex"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1.0"
@@ -18,11 +22,30 @@ toml = "1.2"
 uuid = { version = "1.30.0", features = ["v4"] }
 
 [lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+lint_groups_priority = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_lossless = "warn"
+await_holding_lock = "deny"
+large_futures = "warn"
+fn_params_excessive_bools = "deny"
 dbg_macro = "deny"
+todo = "warn"
 get_unwrap = "deny"
 let_underscore_must_use = "deny"
 map_err_ignore = "deny"
-todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 unused_result_ok = "deny"
+# Unavoidable duplicate transitive versions pulled in by reqwest, chrono, and platform
+# crates (getrandom, syn, windows-link, windows-sys); no direct dependency pins them.
+multiple_crate_versions = "allow"

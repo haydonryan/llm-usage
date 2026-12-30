@@ -9,7 +9,7 @@ build:
 check:
     cargo check --workspace
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::pedantic -W clippy::nursery
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo audit
     cargo deny check --config deny.toml all
     cargo test --workspace
@@ -31,7 +31,7 @@ pre-commit:
       echo "cargo fmt updated files. Review and stage the formatting changes, then commit again." >&2
       exit 1
     fi
-    cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::pedantic -W clippy::nursery
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo audit
     cargo deny check --config deny.toml all
     cargo test --workspace
