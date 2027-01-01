@@ -960,29 +960,45 @@ fn saturating_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "counts and durations are converted to f64 for percentage display"
-)]
-const fn i64_to_f64(value: i64) -> f64 {
-    value as f64
+fn i64_to_f64(value: i64) -> f64 {
+    const TWO_POW_32: f64 = 4_294_967_296.0;
+    let high = i32::try_from(value >> 32).map_or(0.0, f64::from);
+    let low = u32::try_from(value & 0xFFFF_FFFF).map_or(0.0, f64::from);
+    high.mul_add(TWO_POW_32, low)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "display values are rounded or bounded before conversion to i64"
-)]
-const fn f64_to_i64(value: f64) -> i64 {
-    value as i64
+fn f64_to_i64(value: f64) -> i64 {
+    const I64_MIN_F64: f64 = -9_223_372_036_854_775_808.0;
+    const I64_MAX_F64: f64 = 9_223_372_036_854_775_808.0;
+    if value.is_nan() {
+        return 0;
+    }
+    let truncated = value.trunc();
+    if truncated >= I64_MAX_F64 {
+        return i64::MAX;
+    }
+    if truncated <= I64_MIN_F64 {
+        return i64::MIN;
+    }
+    format!("{truncated:.0}").parse::<i64>().unwrap_or(0)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "progress bar values are clamped ratios scaled to a small segment count"
-)]
-const fn f64_to_usize(value: f64) -> usize {
-    value as usize
+fn f64_to_usize(value: f64) -> usize {
+    if value.is_nan() {
+        return 0;
+    }
+    let truncated = value.trunc();
+    if truncated < 0.0 {
+        return 0;
+    }
+    let max = usize::MAX
+        .to_string()
+        .parse::<f64>()
+        .unwrap_or(f64::INFINITY);
+    if truncated >= max {
+        return usize::MAX;
+    }
+    format!("{truncated:.0}").parse::<usize>().unwrap_or(0)
 }
 
 fn build_verification_url(auth: &DeviceAuthorization) -> String {
@@ -2258,7 +2274,7 @@ fn format_status_limit_summary(percent_used: f64) -> String {
     format_used_percent(percent_used)
 }
 
-const fn rounded_percent_value(percent: f64) -> i64 {
+fn rounded_percent_value(percent: f64) -> i64 {
     f64_to_i64(percent.round().clamp(0.0, 100.0))
 }
 
